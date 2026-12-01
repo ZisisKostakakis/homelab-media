@@ -126,6 +126,20 @@ torrent_safe_recreate() {
                 docker ps -a --format "{{.ID}}" --filter "label=com.docker.compose.project=$project_name" --filter "label=com.docker.compose.service=$svc" | xargs -r docker rm -f 2>/dev/null || true
             done
             docker compose -p "$project_name" -f "$compose_file" up -d $TORRENT_GLUETUN_DEPENDENTS
+            # Services outside gluetun's namespace (e.g. cleanuparr) are not in
+            # the dependents list; without this they were never recreated and
+            # silently stayed on their original image forever.
+            local others="" s
+            for s in $(docker compose -p "$project_name" -f "$compose_file" config --services); do
+                case " gluetun $TORRENT_GLUETUN_DEPENDENTS " in
+                    *" $s "*) ;;
+                    *) others="$others $s" ;;
+                esac
+            done
+            if [ -n "$others" ]; then
+                echo "Recreating non-VPN services: $(echo $others)"
+                docker compose -p "$project_name" -f "$compose_file" up -d --force-recreate $others
+            fi
             return 0
         fi
         sleep 5
@@ -200,7 +214,13 @@ manage_stack() {
             ;;
         health)
             echo "=== Container health for $project_name ==="
-            docker ps --format "table {{.Names}}\t{{.Status}}" | grep "^${project_name}-" || echo "(no ${project_name} containers running)"
+            # Filter by compose label: every service sets container_name:, so
+            # names never carry the "<project>-" prefix.
+            if [ -n "$(docker ps -q --filter "label=com.docker.compose.project=${project_name}")" ]; then
+                docker ps --filter "label=com.docker.compose.project=${project_name}" --format "table {{.Names}}\t{{.Status}}"
+            else
+                echo "(no ${project_name} containers running)"
+            fi
             ;;
         summary)
             # Per-stack expected/running/stopped counts. Reads the compose file's

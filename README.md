@@ -422,6 +422,22 @@ This is the most critical self-healing layer. Gluetun creates a new network name
 | `WIREGUARD_MTU=1280` | conservative | Prevents fragmentation over the tunnel |
 | `DNS_ADDRESS=1.1.1.1` | Cloudflare | Prevents DNS leaks through system resolver |
 
+### Web UI Authentication (deliberately off)
+
+The qBittorrent, Sonarr, Radarr and Bazarr web UIs don't ask for a login. The host is only reached over Tailscale or the home LAN, and these apps only manage media. Their APIs still require API keys, so integrations (Seerr, Prowlarr, Cleanuparr, Recyclarr) are unaffected. The ports are published on `0.0.0.0`, so any device on the home LAN also gets in without a login.
+
+| App | Setting (under `/var/lib/homelab-media-configs/`) |
+|-----|---------|
+| Sonarr / Radarr | `config.xml`: `<AuthenticationMethod>External</AuthenticationMethod>` |
+| qBittorrent | `qBittorrent/qBittorrent.conf` `[WebUI]`: `AuthSubnetWhitelistEnabled=true`, `AuthSubnetWhitelist=100.64.0.0/10, 192.168.0.0/24, 172.16.0.0/12, 127.0.0.0/8` |
+| Bazarr | `config/config.yaml`: `auth.type: null` |
+
+Gotchas:
+- **Sonarr/Radarr need `External`.** `DisabledForLocalAddresses` isn't enough: Servarr doesn't treat Tailscale's CGNAT range (100.64.0.0/10) as local, so the login page still appears over Tailscale.
+- **Edit configs only while the app is stopped.** Stop it with `./stack-manage.sh torrent stop <svc>` first, because each app rewrites its config on exit. qBittorrent in particular drops an `AuthSubnetWhitelist=@Invalid()` line when it rewrites, so check the line is still there after it restarts.
+
+To turn logins back on, set `Forms` (Sonarr/Radarr), `AuthSubnetWhitelistEnabled=false` (qBit) or `auth.type: form` (Bazarr).
+
 ### Why Services Use `localhost` for Internal Communication
 
 When containers share Gluetun's network namespace via `network_mode: service:gluetun`, they all share the same network stack — the same interfaces, the same IP addresses, the same `localhost`. Container DNS names do not resolve between them. All internal service URLs use `localhost`:

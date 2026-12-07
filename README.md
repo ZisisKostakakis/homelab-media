@@ -342,6 +342,19 @@ Maintainerr applies configurable rules to remove media from Plex (and optionally
 
 Tautulli mounts the scripts directory read-only and injects qBittorrent credentials as environment variables, so no credentials are hardcoded in the script.
 
+### 8. Private Tracker Hit and Run Watchdog (private-tracker-watch)
+
+Private trackers (HELLENIC-HD; rules in [docs/trackers/hellenic-hd-rules.md](docs/trackers/hellenic-hd-rules.md)) issue a Hit and Run when a torrent is removed after more than 10% downloaded and before 3 days of seeding from 100%, or when the client is offline for 5+ days before that. Prowlarr gives the private indexer a 14-day seed time, and Cleanuparr has a private-only seeding rule (keep 14 days minimum, remove at 30 days), so nothing should remove them early.
+
+`scripts/private_tracker_watch.py` runs hourly from cron (`scripts/cron-jobs/private-tracker-watch.sh`) as the safety net. It remembers every private torrent in qBittorrent (`/var/lib/homelab-media-configs/private-tracker-watch/state.json`) and sends an ntfy alert when:
+
+- a private torrent disappears mid-download past 10%, or before 3 days of seeding (Hit and Run), or before 14 days (early, but within the rules)
+- a private torrent sits stopped or errored for 6+ hours before 3 days of seeding (Plex playback pauses everything briefly, hence the delay)
+- qBittorrent is unreachable, or not `connected` (firewalled), for 12+ hours
+- the tracker's account API reports Hit and Runs, a ratio under 1.0, or fails for 12+ hours
+
+It is silent when everything is fine and re-sends an ongoing alert at most once a day. Topic: `PRIVATE_TRACKER_NTFY_TOPIC`, falling back to `MAINTENANCE_NTFY_TOPIC`. `--dry-run` prints what would alert; `--notify-always` sends an all-clear to test the ntfy path.
+
 ---
 
 ## Self-Healing Infrastructure
@@ -695,6 +708,9 @@ The primary operations tool. Wraps `docker compose` commands for each stack:
 
 # Register the weekly restore test of that backup (self-registers, safe to re-run)
 ./scripts/cron-jobs/verify-backup.sh --install
+
+# Register the hourly private-tracker Hit and Run watchdog (self-registers, safe to re-run)
+./scripts/cron-jobs/private-tracker-watch.sh --install
 ```
 
 The update job runs every Sunday at 06:00 UK time (`CRON_TZ=Europe/London`) and calls `bash stack-manage.sh all update`. The S3 backup job runs every Sunday at 08:00 UK time — two hours later, so containers have fully settled after the update before their configs are archived. The verify job runs at 10:00 and test-restores whatever the backup job uploaded.

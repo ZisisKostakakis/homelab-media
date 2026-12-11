@@ -121,11 +121,19 @@ torrent_safe_recreate() {
         health=$(docker inspect gluetun --format '{{.State.Health.Status}}' 2>/dev/null || echo "unknown")
         if [ "$health" = "healthy" ]; then
             echo "Gluetun is healthy. Recreating dependents..."
+            # Naming a service in `up` force-enables its profile, so drop profile-gated
+            # (opt-in) dependents unless their container already exists.
+            local deps="" active d
+            active=" $(docker compose -p "$project_name" -f "$compose_file" config --services | tr '\n' ' ') "
+            for d in $TORRENT_GLUETUN_DEPENDENTS; do
+                case "$active" in *" $d "*) deps="$deps $d"; continue ;; esac
+                [ -n "$(docker ps -aq --filter "name=^${d}\$")" ] && deps="$deps $d"
+            done
             # Remove stale containers (including hash-named ones) for each dependent service
-            for svc in $TORRENT_GLUETUN_DEPENDENTS; do
+            for svc in $deps; do
                 docker ps -a --format "{{.ID}}" --filter "label=com.docker.compose.project=$project_name" --filter "label=com.docker.compose.service=$svc" | xargs -r docker rm -f 2>/dev/null || true
             done
-            docker compose -p "$project_name" -f "$compose_file" up -d $TORRENT_GLUETUN_DEPENDENTS
+            docker compose -p "$project_name" -f "$compose_file" up -d $deps
             # Services outside gluetun's namespace (e.g. cleanuparr) are not in
             # the dependents list; without this they were never recreated and
             # silently stayed on their original image forever.
@@ -167,6 +175,15 @@ manage_stack() {
     else
         echo "=== Managing $project_name ==="
     fi
+
+    # Whole-stack start/restart/update with every service profile-gated (opt-in):
+    # compose errors with "no service selected", so skip cleanly instead.
+    case $action in start|restart|update)
+        if [ -z "$service" ] && [ -z "$(docker compose -p "$project_name" -f "$compose_file" config --services)" ]; then
+            echo "No active services in $project_name (all opt-in via profiles); skipping."
+            return 0
+        fi ;;
+    esac
 
     case $action in
         start)

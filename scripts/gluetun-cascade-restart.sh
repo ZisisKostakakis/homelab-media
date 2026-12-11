@@ -120,6 +120,20 @@ wait_for_gluetun_healthy() {
     return 1
 }
 
+# Profile-gated (opt-in) services such as lidarr are only touched if their
+# container exists; naming one in `compose up` would force-enable it.
+filter_wanted() {
+    local active s out=""
+    active=" $(docker compose -p homelab-torrent -f /homelab/docker-compose-torrent.yml --project-directory /homelab config --services 2>/dev/null | tr '\n' ' ') "
+    for s in "$@"; do
+        case "$active" in
+            *" $s "*) out="$out $s" ;;
+            *) docker inspect "$s" >/dev/null 2>&1 && out="$out $s" ;;
+        esac
+    done
+    echo $out
+}
+
 get_container_network_namespace() {
     local container="$1"
     docker inspect "$container" --format '{{.NetworkSettings.SandboxKey}}' 2>/dev/null || echo "unknown"
@@ -127,7 +141,8 @@ get_container_network_namespace() {
 
 verify_all_healthy() {
     local unhealthy_services=""
-    local services="gluetun qbittorrent sonarr radarr prowlarr bazarr flaresolverr lidarr unpackerr recyclarr"
+    local services
+    services=$(filter_wanted gluetun qbittorrent sonarr radarr prowlarr bazarr flaresolverr lidarr unpackerr recyclarr)
 
     log_event "INFO" "Verifying all services are healthy..."
 
@@ -167,7 +182,8 @@ cascade_restart_torrent_stack() {
     log_event "INFO" "=== Starting cascade restart of torrent stack ==="
 
     # List of VPN-dependent services to restart
-    local services="qbittorrent sonarr radarr prowlarr bazarr flaresolverr lidarr unpackerr recyclarr"
+    local services
+    services=$(filter_wanted qbittorrent sonarr radarr prowlarr bazarr flaresolverr lidarr unpackerr recyclarr)
 
     # Stop and remove all VPN-dependent services
     log_event "INFO" "Stopping and removing VPN-dependent services..."

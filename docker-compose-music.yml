@@ -5,6 +5,9 @@ services:
   navidrome:
     image: deluan/navidrome:latest
     container_name: navidrome
+    # Opt-in (music not wanted for now): start with ./stack-manage.sh music start <svc>
+    profiles:
+      - manual
     user: 1000:1000 # should be owner of volumes
     ports:
       - "4533:4533"
@@ -24,6 +27,9 @@ services:
   audiomuse-redis:
     image: redis:7-alpine
     container_name: audiomuse-redis
+    # Opt-in (music not wanted for now): start with ./stack-manage.sh music start <svc>
+    profiles:
+      - manual
     restart: unless-stopped
     volumes:
       - /var/lib/homelab-media-configs/audiomuse-redis:/data
@@ -33,6 +39,9 @@ services:
   audiomuse-postgres:
     image: postgres:15-alpine
     container_name: audiomuse-postgres
+    # Opt-in (music not wanted for now): start with ./stack-manage.sh music start <svc>
+    profiles:
+      - manual
     restart: unless-stopped
     environment:
       - POSTGRES_USER=${AUDIOMUSE_POSTGRES_USER}
@@ -47,6 +56,9 @@ services:
   audiomuse-flask:
     image: ghcr.io/neptunehub/audiomuse-ai:latest
     container_name: audiomuse-flask
+    # Opt-in (music not wanted for now): start with ./stack-manage.sh music start <svc>
+    profiles:
+      - manual
     restart: unless-stopped
     ports:
       - "${AUDIOMUSE_PORT:-8000}:8000"
@@ -86,6 +98,9 @@ services:
   audiomuse-worker:
     image: ghcr.io/neptunehub/audiomuse-ai:latest
     container_name: audiomuse-worker
+    # Opt-in (music not wanted for now): start with ./stack-manage.sh music start <svc>
+    profiles:
+      - manual
     restart: unless-stopped
     environment:
       - TZ=${TZ}

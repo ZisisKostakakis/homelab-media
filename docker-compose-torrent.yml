@@ -184,6 +184,9 @@ services:
   lidarr:
     image: lscr.io/linuxserver/lidarr:latest
     container_name: lidarr
+    # Opt-in (music not wanted for now): start with ./stack-manage.sh torrent start lidarr
+    profiles:
+      - manual
     environment:
       - PUID=${PUID}
       - PGID=${PGID}

@@ -8,7 +8,7 @@
 
 A fully automated, self-healing homelab media stack built on Docker Compose. Handles everything from media requests to downloading, extracting, renaming, subtitle fetching, quality management, streaming, and music — with zero manual intervention after initial setup.
 
-All download traffic routes through a WireGuard VPN with a firewall kill switch. A custom cascade-restart monitor automatically recovers all dependent services when the VPN restarts. Container images are updated nightly by a cron sweep. Plex playback automatically pauses all torrents to prioritise streaming bandwidth.
+All download traffic routes through a WireGuard VPN with a firewall kill switch. A custom cascade-restart monitor automatically recovers all dependent services when the VPN restarts. Container images are updated nightly by a cron sweep. Remote Plex playback automatically switches qBittorrent to its alternative (throttled) speed limits so streams get the upload bandwidth.
 
 ---
 
@@ -338,7 +338,7 @@ Maintainerr applies configurable rules to remove media from Plex (and optionally
 
 ### 7. Plex Playback → Bandwidth Management (plex-qbit-manager)
 
-`scripts/plex-qbit-manager.py` is called by Tautulli on every Plex playback event. When any stream starts, it pauses all active qBittorrent torrents. When all streams end, it resumes them. A file-based counter with locking ensures multiple concurrent streams are tracked correctly — torrents remain paused until the last stream stops.
+`scripts/plex-qbit-manager.py` is called by Tautulli on every Plex playback event (play/stop/pause/resume). Each time, it asks Plex which sessions are playing and counts the remote ones (player address outside `LAN_CIDRS`, default `192.168.0.0/24`; Tailscale peers count as remote because they use the same upload link). While at least one remote stream is playing, qBittorrent's **alternative speed limits** are on; otherwise they are off. LAN streams never throttle torrents. It keeps no state, so a missed event corrects itself on the next one. Set the throttled caps in qBittorrent → Options → Speed → Alternative Rate Limits (upload cap = your upload speed minus the highest remote stream bitrate you expect, plus headroom).
 
 Tautulli mounts the scripts directory read-only and injects qBittorrent credentials as environment variables, so no credentials are hardcoded in the script.
 
@@ -651,7 +651,7 @@ After all containers are running, configure in this order:
 6. **Recyclarr** — API keys are read from `.env` automatically. Run once to apply: `docker exec recyclarr recyclarr sync` (a restart does not sync)
 7. **Seerr** (`:5055`) — Connect to Plex, then connect Sonarr and Radarr.
 8. **Maintainerr** (`:6246`) — Connect Plex and Seerr, then define cleanup rules.
-9. **Tautulli** (`:8787`) — Configure notification agent to call `/scripts/plex-qbit-manager.py` on playback start/stop events (pauses torrents during Plex streams).
+9. **Tautulli** (`:8787`) — Configure a Script notification agent calling `/scripts/plex-qbit-manager.py` on Playback Start/Resume (`--action pause --session-key {session_key}`) and Playback Stop/Pause (`--action resume --session-key {session_key}`). It throttles torrents during remote streams.
 10. **Calibre-Web Automated** (`:8083`) — Log in as `admin` / `admin123` and **change the password immediately**. The library is auto-detected at `/calibre-library`. For phone reading the OPDS feed is already live at `/opds`; for Kobo devices or KOReader progress sync, enable those under Admin → Basic Configuration → Feature Configuration.
 11. **LazyLibrarian** (`:5299`) — paths and qBittorrent are pre-configured from `.env`. Add indexers under Config → Providers (point it at your Prowlarr Torznab feeds, API key from Prowlarr → Settings → General), then set a metadata source under Config → Book/Author search (Google Books needs no key). Verify Config → Processing shows `/data/books/ingest`.
 12. **Audiobookshelf** (`:13378`) — Create the admin account on first load, then add libraries: `/audiobooks` (Book type), `/podcasts` (Podcast type), and optionally `/ebooks` (read-only view of the Calibre library). Install the Audiobookshelf app on your phone and point it at the same URL.
@@ -860,8 +860,8 @@ docker restart gluetun
 # Check which port Proton forwarded (for qBittorrent)
 docker exec gluetun cat /tmp/gluetun/forwarded_port
 
-# Check active Plex stream count (plex-qbit-manager state)
-docker exec tautulli cat /config/logs/plex-qbit-sessions.count
+# Check what plex-qbit-manager last did
+docker exec tautulli tail -5 /config/logs/plex-qbit-manager.log
 
 # Query logs from the CLI (if logcli installed) or use Grafana Explore
 docker logs -f promtail        # confirm Promtail is scraping
@@ -911,7 +911,7 @@ under a fake `docker`/`df` on `PATH` (see `tests/test_healthcheck.py`).
 | Plex can't find media | Hardlink path mismatch | Verify Sonarr/Radarr root folders are `/data/tv` and `/data/movies`. qBit must also use `/data/downloads` |
 | gluetun-monitor in restart loop | Gluetun instability | Monitor pauses for 1 hour after 5 restarts/hour. Check `docker logs gluetun-monitor` and ntfy for the loop detection alert |
 | Seerr not showing Plex content | Plex not connected | Re-authenticate Plex in Seerr settings. Plex token may have expired |
-| Torrents not resuming after Plex stops | Stream counter mismatch | Check `/config/logs/plex-qbit-sessions.count` in the Tautulli container. Reset to `0` if stuck |
+| Torrents still throttled after Plex stops | Stop event missed or failed | Check `/config/logs/plex-qbit-manager.log` in the Tautulli container; the next playback event corrects it, or toggle alternative speed limits off in qBittorrent |
 | CWA logs `no such table: book_format_checksums` | Upstream CWA bug — the KOReader-sync migration is never called at startup (v4.0.7) | Harmless unless you use KOReader sync. To fix, see "Books: KOReader checksum table" below |
 | Books dropped in `ingest/` never appear | Wrong ownership on the ingest folder | CWA runs as `PUID/PGID` (1000:1000): `chown -R 1000:1000 /mnt/media/books` |
 | Prowlarr grab fails: "torrent download isn't configured" | No download client in Prowlarr — its own config, separate from Sonarr/Radarr | Settings → Download Clients → add qBittorrent at `localhost:8080`, category `books` |

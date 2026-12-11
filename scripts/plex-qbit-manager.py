@@ -1,27 +1,41 @@
 #!/usr/bin/env python3
 """
-Tautulli notification script: pause/resume qBittorrent on Plex playback events.
+Tautulli notification script: throttle qBittorrent while remote Plex streams play.
 
-Usage (called by Tautulli):
-  python3 plex-qbit-manager.py --action pause    # on Playback Start / Resume
-  python3 plex-qbit-manager.py --action resume   # on Playback Stop / Pause
+Remote streams share the home upload link with seeding, so while any remote
+stream is playing, qBittorrent's alternative speed limits are switched on
+(set the caps in qBittorrent: Options > Speed > Alternative Rate Limits).
+LAN streams don't touch the upload link and are ignored.
 
-Tracks active session count so torrents stay paused while any stream is active.
+Stateless: every event asks Plex which sessions are playing right now, so a
+missed or duplicated event can't leave torrents stuck throttled.
+
+Usage (called by Tautulli on play/stop/pause/resume):
+  plex-qbit-manager.py --action pause|resume [--session-key {session_key}]
+--action is kept for the existing Tautulli wiring; --session-key lets a
+stop/pause event ignore its own session if Plex still lists it as playing.
 """
 
 import argparse
-import fcntl
+import configparser
+import ipaddress
 import logging
 import os
 import sys
+import xml.etree.ElementTree as ET
 
 import requests
 
 QBITTORRENT_URL = os.getenv("QBITTORRENT_URL", "http://localhost:8080")
 QBITTORRENT_USERNAME = os.getenv("QBITTORRENT_USERNAME", "admin")
 QBITTORRENT_PASSWORD = os.getenv("QBITTORRENT_PASSWORD", "")
+TAUTULLI_CONFIG = os.getenv("TAUTULLI_CONFIG", "/config/config.ini")
+# Tailscale peers count as remote on purpose: they ride the same upload link.
+LAN_CIDRS = [
+    ipaddress.ip_network(c.strip())
+    for c in os.getenv("LAN_CIDRS", "192.168.0.0/24,127.0.0.0/8").split(",")
+]
 LOG_FILE = os.getenv("PLEX_QBIT_LOG", "/config/logs/plex-qbit-manager.log")
-SESSIONS_FILE = os.getenv("PLEX_QBIT_SESSIONS", "/config/logs/plex-qbit-sessions.count")
 
 logger = logging.getLogger(__name__)
 
@@ -34,25 +48,36 @@ def setup_logging() -> None:
     )
 
 
-def parse_count(raw: str) -> int:
-    """Parse the stored stream count; empty or corrupt content counts as 0."""
+def is_lan(address: str) -> bool:
     try:
-        return max(0, int(raw.strip()))
+        ip = ipaddress.ip_address(address)
     except ValueError:
-        return 0
+        return False  # unknown address: assume remote, throttling is the safe side
+    return any(ip in net for net in LAN_CIDRS)
 
 
-def next_session_count(count: int, action: str) -> tuple[int, str | None]:
-    """Return the new active-stream count and the qBittorrent action to take.
+def remote_playing(sessions_xml: str, ignore_key: str | None = None) -> int:
+    """Count sessions that are playing/buffering from outside the LAN."""
+    count = 0
+    for item in ET.fromstring(sessions_xml):
+        player = item.find("Player")
+        if player is None or item.get("sessionKey") == ignore_key:
+            continue
+        if player.get("state") in ("playing", "buffering") and not is_lan(
+            player.get("address", "")
+        ):
+            count += 1
+    return count
 
-    Torrents are paused on the first stream and resumed only when the last
-    stream ends; in between the count changes but nothing is sent.
-    """
-    if action == "pause":
-        count += 1
-        return count, "pause" if count == 1 else None
-    count = max(0, count - 1)
-    return count, "resume" if count == 0 else None
+
+def plex_sessions() -> str:
+    cfg = configparser.ConfigParser(interpolation=None)
+    cfg.read(TAUTULLI_CONFIG)
+    url = os.getenv("PLEX_URL") or cfg.get("PMS", "pms_url")
+    token = os.getenv("PLEX_TOKEN") or cfg.get("PMS", "pms_token")
+    r = requests.get(f"{url}/status/sessions", headers={"X-Plex-Token": token}, timeout=10)
+    r.raise_for_status()
+    return r.text
 
 
 def qbit_session() -> requests.Session:
@@ -70,60 +95,35 @@ def qbit_session() -> requests.Session:
     return session
 
 
-def post_first_ok(session: requests.Session, endpoints: tuple[str, ...]) -> str:
-    """POST hashes=all to each endpoint in turn; return the first that succeeds.
-
-    qBittorrent 4.x uses pause/resume, 5.x renamed them to stop/start and
-    returns 404 for the old names, so try both.
-    """
-    statuses = []
-    for endpoint in endpoints:
-        r = session.post(
-            f"{QBITTORRENT_URL}/api/v2/torrents/{endpoint}", data={"hashes": "all"}, timeout=10
-        )
-        if r.ok:
-            return endpoint
-        statuses.append(f"{endpoint}={r.status_code}")
-    raise RuntimeError(f"qBittorrent rejected all endpoints: {', '.join(statuses)}")
-
-
-def pause_all(session: requests.Session) -> None:
-    post_first_ok(session, ("pause", "stop"))
-    logger.info("Paused all torrents (Plex playback started)")
-
-
-def resume_all(session: requests.Session) -> None:
-    post_first_ok(session, ("resume", "start"))
-    logger.info("Resumed all torrents (Plex playback stopped)")
+def set_alt_limits(session: requests.Session, on: bool) -> bool:
+    """Switch alternative speed limits on/off. Returns True if it changed."""
+    base = f"{QBITTORRENT_URL}/api/v2/transfer"
+    r = session.get(f"{base}/speedLimitsMode", timeout=10)
+    r.raise_for_status()
+    if (r.text.strip() == "1") == on:
+        return False
+    session.post(f"{base}/toggleSpeedLimitsMode", timeout=10).raise_for_status()
+    return True
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--action", choices=["pause", "resume"], required=True)
+    parser.add_argument("--session-key")
     args = parser.parse_args()
     setup_logging()
 
     try:
-        with open(SESSIONS_FILE, "a+") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            f.seek(0)
-            count, todo = next_session_count(parse_count(f.read()), args.action)
-            f.seek(0)
-            f.truncate()
-            f.write(str(count))
-            logger.info(f"Active streams: {count}")
-
-            if todo == "pause":
-                pause_all(qbit_session())
-            elif todo == "resume":
-                resume_all(qbit_session())
-            elif args.action == "pause":
-                logger.info(f"Torrents already paused ({count} active streams)")
-            else:
-                logger.info(f"Keeping torrents paused ({count} active streams remaining)")
-
+        ignore = args.session_key if args.action == "resume" else None
+        remote = remote_playing(plex_sessions(), ignore)
+        changed = set_alt_limits(qbit_session(), remote > 0)
+        state = "on" if remote else "off"
+        logger.info(
+            f"{args.action}: {remote} remote stream(s), alt speed limits {state}"
+            + ("" if changed else " (unchanged)")
+        )
     except Exception as e:
-        logger.error(f"Failed to {args.action} torrents: {e}")
+        logger.error(f"Failed to update qBittorrent limits on {args.action}: {e}")
         sys.exit(1)
 
 

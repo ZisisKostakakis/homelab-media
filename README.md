@@ -344,7 +344,7 @@ Tautulli mounts the scripts directory read-only and injects qBittorrent credenti
 
 ### 8. Private Tracker Hit and Run Watchdog (private-tracker-watch)
 
-Private trackers (HELLENIC-HD; rules in [docs/trackers/hellenic-hd-rules.md](docs/trackers/hellenic-hd-rules.md)) issue a Hit and Run when a torrent is removed after more than 10% downloaded and before 3 days of seeding from 100%, or when the client is offline for 5+ days before that. Prowlarr gives the private indexer a 14-day seed time, and Cleanuparr has a private-only seeding rule (keep 14 days minimum, remove at 30 days), so nothing should remove them early.
+Private trackers (HELLENIC-HD; rules in [docs/trackers/hellenic-hd-rules.md](docs/trackers/hellenic-hd-rules.md)) issue a Hit and Run when a torrent is removed after more than 10% downloaded and before 3 days of seeding from 100%, or when the client is offline for 5+ days before that. Prowlarr gives the private indexer a 14-day seed time, and Cleanuparr has a private-only seeding rule (keep 14 days, then remove the torrent and its download files; minimum seeders is 0 because qBittorrent stops these torrents at 14 days and a stopped torrent reports no seeders), so nothing should remove them early.
 
 `scripts/private_tracker_watch.py` runs hourly from cron (`scripts/cron-jobs/private-tracker-watch.sh`) as the safety net. It remembers every private torrent in qBittorrent (`/var/lib/homelab-media-configs/private-tracker-watch/state.json`) and sends an ntfy alert when:
 
